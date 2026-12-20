@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HP ZBook 15 G1 黑苹果 macOS 15 完美驱动全记录：BCM94360HMB 无线网卡 + 蓝牙 + Quadro K1100M 外接屏</title>
+<meta name="description" content="HP ZBook 15 G1 黑苹果 OpenCore + macOS 15.8.4 Sequoia 全驱动实战记录：先用 OCLP 2.5.1 打图形根补丁驱动 HD4600 核显与 Quadro K1100M 独显，再配 EFI 注入驱动 BCM94360HMB 的 WiFi 与免驱蓝牙，外接屏点亮。含 kext 顺序、boot-args、NVCAP、DeviceProperties、踩坑清单，并提供脱敏 EFI 下载。">
+<script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
+<meta name="keywords" content="ZBook 15 G1 黑苹果,BCM94360HMB 驱动,macOS 15 Sequoia 黑苹果,BCM20702A0 蓝牙,Quadro K1100M 黑苹果,OCLP 图形补丁,OCLP root patch Keplar Haswell,HD4600 驱动,K1100M 驱动,agdpmod=vit9696,btlfxboardid,黑苹果 WiFi 蓝牙 外接屏,OpenCore Sequoia BCM4360">
+<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
+<meta property="og:type" content="article">
+<meta property="og:title" content="HP ZBook 15 G1 黑苹果 macOS 15 完美驱动全记录：BCM94360HMB WiFi + 蓝牙 + Quadro K1100M 外接屏">
+<meta property="og:description" content="实测证实：BCM94360HMB 的 WiFi 与免驱蓝牙、Quadro K1100M 外接屏在 macOS 15.8.4 下可全部完美驱动。含正确参数与常见错误纠正。">
+<meta property="og:locale" content="zh_CN">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "headline": "HP ZBook 15 G1 黑苹果 macOS 15 完美驱动全记录：BCM94360HMB 无线网卡 + 蓝牙 + Quadro K1100M 外接屏",
+      "description": "实测证实华为/HP ZBook 15 G1 在 OpenCore + macOS 15.8.4 Sequoia 下，BCM94360HMB 的 WiFi、免驱蓝牙与 NVIDIA Quadro K1100M 外接显示屏均可完美驱动。含 kext 顺序、boot-args、NVCAP、DeviceProperties 与常见错误纠正。",
+      "inLanguage": "zh-CN",
+      "keywords": "ZBook 15 G1 黑苹果, BCM94360HMB, BCM4360, BCM20702A0, Quadro K1100M, macOS 15 Sequoia, OpenCore, agdpmod=vit9696, btlfxboardid",
+      "about": [
+        {"@type":"Thing","name":"BCM94360HMB 无线网卡"},
+        {"@type":"Thing","name":"BCM20702A0 蓝牙"},
+        {"@type":"Thing","name":"NVIDIA Quadro K1100M"}
+      ],
+      "author": [
+        {"@type":"Person","name":"侯燕微"},
+        {"@type":"Organization","name":"WorkBuddy"}
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "HP ZBook 15 G1 的 Quadro K1100M 在 macOS 15 Sequoia 下真的无法驱动吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "可以完美驱动，这是实测证实的。社区项目（如 bangmaple/HP-ZBook-G1-OpenCore）称 K1100M 在 macOS 下不工作、只能禁用，这是过时或不完整的结论。正确做法：先给 MXM 独显刷入 HP ZBook 15 G1 原厂 vbios（DP_C eDP 版本，ROM Revision VBIOS 80.07.cc.00.06），在独显路径 PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0) 注入 vbios、NVCAP、@0/@1,connector-type=00040000(DP)、model=Quadro K1100M，并在 boot-args 加 agdpmod=vit9696 跳过 AGDP 的 board-id 检查。实测外接屏 1920x1080@60Hz Online，内屏仍由 HD4600 驱动。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "BCM94360HMB 的蓝牙需要安装 BrcmPatchRAM3 / BrcmFirmwareData / BrcmBluetoothInjector 驱动吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不需要，而且绝对不要加 BrcmBluetoothInjector——加了会导致内核崩溃进不了系统。BCM94360HMB 是苹果原装卡，其 BCM20702A0 蓝牙走 USB 原生免驱，卡自带固件（USB PID 已是 0x180a 正常工作模式）。那套 BrcmPatchRAM 固件注入是给第三方卡用的，对这块卡是错误方向。macOS 15 下蓝牙起不来的真正原因是 bluetoothd 把板载蓝牙 board-id 错误解析成 PCIe 幽灵控制器（显示 BCM_4350C2 / Transport PCIe / Address NULL）。对症解法是给 BlueToolFixup 2.7.2 加 boot-args：-btlfxboardid -btlfxallowanyaddr，强制走 USB 并接受任意地址。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "为什么 boot-args 里加了参数却不生效？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "因为只在 NVRAM/Add 里写 boot-args 不够，必须同时在 NVRAM/Delete 的 GUID 7C436110-AB2A-4BBB-A880-FE41995C9F82 里也加上 boot-args，OpenCore 才会在每次启动时强制覆盖旧 NVRAM 值。否则参数停在 config.plist 里，内核实际启动并不加载。验证方法：ioreg -p IODeviceTree -n options -r -d 1 | grep -i boot-args，必须看到内核实际参数才算生效。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "BCM94360HMB 在 macOS 15 Sequoia 下 WiFi 怎么驱动？国家码用 #CN 还是 #a？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "需要注入 IOSkywalkFamily 1.2.0、IO80211FamilyLegacy 1.0.0（含 AirPortBrcmNIC）、AirportBrcmFixup、AMFIPass，并 Block 系统自带 com.apple.iokit.IOSkywalkFamily(MinKernel 20.4.0)。kext 顺序是关键：AirPortBrcmNIC 必须排在 IO80211FamilyLegacy 之后，AirportBrcmFixup→AirPortBrcmNIC_Injector→IOSkywalkFamily→IO80211FamilyLegacy→AirPortBrcmNIC。国家码必须用 #a，写成 #CN 会导致 WiFi 消失、开关打不开。实测 WiFi Connected、5GHz 信道 44(80MHz)、下载 197.75Mbps。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "黑苹果外接屏完全不亮、EDID 都读不到，是驱动没打吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不一定是驱动问题。如果 system_profiler 里独显已显示、NVDAResman/NVDAGK100Hal 已加载、有 4 个输出节点但外接屏 EDID 完全读不到，通常是 AppleGraphicsDevicePolicy(AGDP) 按机型 board-id 禁用了独显输出端。在 boot-args 加 agdpmod=vit9696 即可解禁（不行再试 agdpmod=pikera）。ZBook 15 G1 的 DP/雷雳口物理焊在独显上，内屏走核显，VGA 走核显。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "macOS 15 Sequoia 下 Intel HD4600 核显和 Quadro K1100M 独显，光靠 OpenCore EFI 注入能驱动吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不能，必须打 OCLP 图形根补丁，这是关键前提。macOS 15 已彻底移除 Intel Haswell(HD4600) 和 NVIDIA Kepler(K1100M) 的原生驱动，光靠 EFI 注入 kext 点不亮显卡。必须用 OCLP 2.5.1 的 Post-Install Root Patch(GUI 里 Start Root Patching)把老驱动补回 /Library/Extensions。实测铁证：AppleIntelFramebufferAzul、AppleIntelHD5000Graphics、NVDAResman、NVDAGK100Hal、NVDAGF100Hal、NVDAStartup、GeForce 等补丁 kext 全部被内核加载，两块显卡均为 Metal 2，system_profiler 都能识别。整体方案是 EFI(负责 WiFi/蓝牙) + OCLP 图形补丁(负责核显/独显) 的组合，缺一不可。注意 CLI 的 --auto_patch 在黑苹果上会 Skipping due to hackintosh 跳过，要走 GUI；系统更新后补丁可能失效需重打。"
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+<style>
+  :root{
+    --bg:#0d1117; --bg2:#161b22; --card:#161b22; --card2:#1c2330;
+    --line:#30363d; --txt:#e6edf3; --txt2:#a9b4c0; --muted:#768390;
+    --accent:#4dd4ac; --accent2:#58a6ff; --warn:#f0883e; --danger:#f85149;
+    --ok:#3fb950; --purple:#bc8cff; --gold:#e3b341;
+    --mono:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{
+    background:var(--bg);color:var(--txt);
+    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;
+    line-height:1.8;font-size:16px;-webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:920px;margin:0 auto;padding:0 22px}
+  a{color:var(--accent2);text-decoration:none}
+  a:hover{text-decoration:underline}
+
+  /* HERO */
+  header.hero{
+    background:radial-gradient(1200px 500px at 20% -10%,rgba(77,212,172,.16),transparent 60%),
+               radial-gradient(900px 400px at 90% 0%,rgba(88,166,255,.12),transparent 55%),
+               var(--bg2);
+    border-bottom:1px solid var(--line);
+    padding:64px 0 48px;
+  }
+  .byline{font-size:13.5px;color:var(--txt2);margin:0 0 14px;letter-spacing:.2px}
+  .byline b{color:var(--accent);font-weight:700}
+  .kicker{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;
+    color:var(--accent);letter-spacing:.5px;text-transform:uppercase;
+    border:1px solid rgba(77,212,172,.35);border-radius:100px;padding:5px 14px;background:rgba(77,212,172,.07)}
+  .kicker .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 10px var(--accent)}
+  h1{font-size:clamp(28px,5vw,44px);line-height:1.25;margin:22px 0 16px;font-weight:800;letter-spacing:-.5px}
+  h1 .hl{background:linear-gradient(90deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{color:var(--txt2);font-size:18px;max-width:760px}
+  .tags{display:flex;flex-wrap:wrap;gap:9px;margin-top:26px}
+  .tag{font-size:13px;color:var(--txt2);border:1px solid var(--line);background:var(--card);
+    padding:6px 13px;border-radius:8px;font-family:var(--mono)}
+  .tag b{color:var(--accent2);font-weight:600}
+
+  /* verified banner */
+  .verified{margin-top:30px;display:flex;flex-wrap:wrap;gap:12px}
+  .vbadge{display:flex;align-items:center;gap:9px;background:rgba(63,185,80,.08);
+    border:1px solid rgba(63,185,80,.3);border-radius:10px;padding:10px 16px;font-size:14px;font-weight:600;color:#8ee49b}
+  .vbadge svg{flex:none}
+
+  /* SECTION */
+  section{padding:46px 0;border-bottom:1px solid var(--line)}
+  h2{font-size:clamp(23px,3.5vw,30px);font-weight:750;margin-bottom:8px;letter-spacing:-.3px;display:flex;align-items:center;gap:12px}
+  h2 .num{font-family:var(--mono);font-size:15px;color:var(--accent);border:1px solid rgba(77,212,172,.35);
+    border-radius:8px;padding:3px 9px;background:rgba(77,212,172,.07)}
+  h3{font-size:19px;font-weight:700;margin:30px 0 12px;color:var(--txt)}
+  h4{font-size:15px;font-weight:700;margin:20px 0 8px;color:var(--accent2)}
+  p{margin:12px 0;color:var(--txt2)}
+  .lead{font-size:17px;color:var(--txt2);margin-bottom:8px}
+  strong{color:var(--txt);font-weight:650}
+  code{font-family:var(--mono);font-size:.9em;background:rgba(110,118,129,.18);
+    padding:2px 6px;border-radius:5px;color:#d2a8ff;word-break:break-word}
+
+  /* spec table */
+  .specgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-top:24px}
+  .spec{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+  .spec .k{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;font-weight:600}
+  .spec .v{font-size:16px;color:var(--txt);font-weight:600;margin-top:5px}
+  .spec .v.mono{font-family:var(--mono);font-size:14px;color:var(--accent2)}
+
+  /* result cards */
+  .results{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:26px}
+  .rcard{background:linear-gradient(160deg,var(--card2),var(--card));border:1px solid var(--line);
+    border-radius:14px;padding:22px;position:relative;overflow:hidden}
+  .rcard:before{content:'';position:absolute;top:0;left:0;right:0;height:3px}
+  .rcard.wifi:before{background:linear-gradient(90deg,var(--accent),var(--accent2))}
+  .rcard.bt:before{background:linear-gradient(90deg,var(--purple),var(--accent2))}
+  .rcard.dp:before{background:linear-gradient(90deg,var(--gold),var(--warn))}
+  .rcard .ico{font-size:26px;margin-bottom:8px}
+  .rcard h4{margin:0 0 12px;font-size:17px;color:var(--txt)}
+  .rcard ul{list-style:none;font-size:13.5px}
+  .rcard li{padding:5px 0;border-bottom:1px dashed var(--line);display:flex;justify-content:space-between;gap:10px}
+  .rcard li:last-child{border-bottom:none}
+  .rcard li span:first-child{color:var(--muted)}
+  .rcard li span:last-child{color:var(--txt);font-family:var(--mono);text-align:right;font-size:12.5px}
+  .badge-ok{color:var(--ok);font-weight:700}
+
+  /* code block */
+  .code{background:#0a0e14;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:16px 0}
+  .code .bar{display:flex;align-items:center;gap:8px;background:#121822;padding:10px 16px;
+    border-bottom:1px solid var(--line);font-size:12.5px;color:var(--muted)}
+  .code .bar .d{width:10px;height:10px;border-radius:50%}
+  .code .bar .r{background:#f85149}.code .bar .y{background:#e3b341}.code .bar .g{background:#3fb950}
+  .code .bar .name{margin-left:8px;font-family:var(--mono)}
+  .code pre{margin:0;padding:18px;overflow-x:auto;font-family:var(--mono);font-size:13px;line-height:1.7;color:#c9d5e3}
+  .code pre .c{color:#6a7684}      /* comment */
+  .code pre .k{color:#ff7b72}      /* key */
+  .code pre .s{color:#a5d6ff}      /* string */
+  .code pre .v{color:#d2a8ff}      /* value */
+  .code pre .hi{color:var(--accent);font-weight:700}
+
+  /* callout */
+  .note{border-left:3px solid var(--accent2);background:rgba(88,166,255,.06);
+    padding:14px 18px;border-radius:0 10px 10px 0;margin:18px 0;font-size:14.5px}
+  .note.warn{border-color:var(--warn);background:rgba(240,136,62,.07)}
+  .note.danger{border-color:var(--danger);background:rgba(248,81,73,.07)}
+  .note.ok{border-color:var(--ok);background:rgba(63,185,80,.07)}
+  .note .t{font-weight:700;color:var(--txt);display:block;margin-bottom:4px}
+  .note.warn .t{color:var(--warn)} .note.danger .t{color:var(--danger)}
+  .note.ok .t{color:var(--ok)} .note:not(.warn):not(.danger):not(.ok) .t{color:var(--accent2)}
+
+  /* screenshot figure */
+  .shot{margin:22px 0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card)}
+  .shot img{display:block;width:100%;height:auto}
+  .shot figcaption{padding:11px 16px;font-size:13px;color:var(--muted);border-top:1px solid var(--line);background:var(--card2)}
+
+  /* EFI download */
+  .dlbox{margin:20px 0;border:1px solid rgba(77,212,172,.35);border-radius:12px;background:rgba(77,212,172,.06);padding:22px}
+  .dlbtn{display:inline-block;font-size:17px;font-weight:700;color:#04140d;background:var(--accent);
+    border-radius:10px;padding:13px 26px;text-decoration:none;transition:filter .15s}
+  .dlbtn:hover{filter:brightness(1.08);text-decoration:none}
+  .dlmeta{display:flex;flex-direction:column;gap:5px;margin-top:14px;font-size:13px;color:var(--muted);font-family:var(--mono)}
+
+  /* steps */
+  .steps{counter-reset:step;margin:20px 0}
+  .step{position:relative;padding:0 0 22px 46px;counter-increment:step}
+  .step:before{content:counter(step);position:absolute;left:0;top:0;width:30px;height:30px;
+    background:rgba(77,212,172,.1);border:1px solid rgba(77,212,172,.4);color:var(--accent);
+    border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:var(--mono);
+    font-weight:700;font-size:14px}
+  .step:after{content:'';position:absolute;left:14px;top:34px;bottom:0;width:1px;background:var(--line)}
+  .step:last-child:after{display:none}
+  .step h4{margin:2px 0 6px;color:var(--txt)}
+
+  /* pitfall table */
+  .pit{width:100%;border-collapse:collapse;margin:18px 0;font-size:14px}
+  .pit th,.pit td{border:1px solid var(--line);padding:11px 14px;text-align:left;vertical-align:top}
+  .pit th{background:var(--card2);color:var(--txt);font-weight:650;font-size:13px}
+  .pit td{color:var(--txt2)}
+  .pit td:first-child{color:var(--danger);font-weight:600}
+  .pit tr:nth-child(even) td{background:rgba(255,255,255,.012)}
+
+  /* order list */
+  .order{font-family:var(--mono);font-size:13px;background:var(--card);border:1px solid var(--line);
+    border-radius:12px;padding:6px 0;margin:16px 0}
+  .order div{padding:6px 18px;display:flex;gap:14px;border-bottom:1px solid rgba(48,54,61,.6)}
+  .order div:last-child{border-bottom:none}
+  .order .n{color:var(--muted);width:22px;flex:none}
+  .order .kext{color:var(--accent2)}
+  .order .note2{color:var(--muted);font-size:12px;margin-left:auto}
+
+  /* FAQ */
+  .faq{display:flex;flex-direction:column;gap:12px;margin-top:22px}
+  details.faqitem{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  details.faqitem[open]{border-color:rgba(77,212,172,.4)}
+  details.faqitem summary{cursor:pointer;list-style:none;padding:16px 20px;font-weight:650;color:var(--txt);
+    display:flex;align-items:flex-start;gap:12px;font-size:15.5px;line-height:1.6}
+  details.faqitem summary::-webkit-details-marker{display:none}
+  details.faqitem summary .q{color:var(--accent);font-family:var(--mono);font-weight:700;flex:none}
+  details.faqitem summary:after{content:'+';margin-left:auto;color:var(--muted);font-size:20px;font-weight:400;flex:none;line-height:1}
+  details.faqitem[open] summary:after{content:'−';color:var(--accent)}
+  details.faqitem .ans{padding:0 20px 18px 44px;color:var(--txt2);font-size:14.5px}
+  details.faqitem .ans .wrong{color:var(--danger);font-weight:600}
+  details.faqitem .ans .right{color:var(--ok);font-weight:600}
+
+  /* footer */
+  footer{padding:40px 0 60px;color:var(--muted);font-size:13.5px}
+  footer .cta{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px;margin-bottom:24px}
+  footer h3{color:var(--txt);margin-top:0}
+  .toc{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+  .toc a{font-size:13px;background:var(--card);border:1px solid var(--line);padding:7px 13px;border-radius:8px;color:var(--txt2)}
+  .toc a:hover{border-color:var(--accent);color:var(--accent);text-decoration:none}
+
+  @media(max-width:600px){
+    header.hero{padding:44px 0 36px}
+    .rcard li{font-size:12px}
+    .pit{font-size:12.5px}
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="byline">由 <b>侯燕微</b> 和 <b>WorkBuddy</b> 共同打造</p>
+    <span class="kicker"><span class="dot"></span>黑苹果实战 · 完整可复现</span>
+    <h1>HP ZBook 15 G1 黑苹果<br><span class="hl">WiFi / 蓝牙 / 外接屏</span> 全驱动实录</h1>
+    <p class="sub">在 OpenCore + macOS 15.8.4 Sequoia 下，把 BCM94360HMB 的无线网卡与蓝牙、以及 NVIDIA Quadro K1100M 的外接显示屏，从"完全不工作"一路调到"三项全绿"。这套方案是 <b style="color:var(--accent)">EFI 注入（WiFi/蓝牙）+ OCLP 图形根补丁（核显/独显）</b> 的组合——两者缺一不可。这篇记录每一步的参数、顺序和踩过的坑。</p>
+    <div class="tags">
+      <span class="tag"><b>机型</b> HP ZBook 15 G1</span>
+      <span class="tag"><b>SMBIOS</b> MacBookPro11,3</span>
+      <span class="tag"><b>系统</b> macOS 15.8.4</span>
+      <span class="tag"><b>引导</b> OpenCore</span>
+      <span class="tag"><b>网卡</b> BCM94360HMB</span>
+      <span class="tag"><b>独显</b> Quadro K1100M</span>
+      <span class="tag"><b>图形补丁</b> OCLP 2.5.1</span>
+    </div>
+    <div class="verified">
+      <span class="vbadge"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0a8 8 0 100 16A8 8 0 008 0zm3.78 6.22l-4.5 4.5a.75.75 0 01-1.06 0l-2-2a.75.75 0 111.06-1.06L7 9.06l3.97-3.97a.75.75 0 111.06 1.06z"/></svg>WiFi 已验证 Connected</span>
+      <span class="vbadge"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0a8 8 0 100 16A8 8 0 008 0zm3.78 6.22l-4.5 4.5a.75.75 0 01-1.06 0l-2-2a.75.75 0 111.06-1.06L7 9.06l3.97-3.97a.75.75 0 111.06 1.06z"/></svg>蓝牙已验证 State On</span>
+      <span class="vbadge"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0a8 8 0 100 16A8 8 0 008 0zm3.78 6.22l-4.5 4.5a.75.75 0 01-1.06 0l-2-2a.75.75 0 111.06-1.06L7 9.06l3.97-3.97a.75.75 0 111.06 1.06z"/></svg>外接屏已验证 1920×1080</span>
+      <span class="vbadge"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0a8 8 0 100 16A8 8 0 008 0zm3.78 6.22l-4.5 4.5a.75.75 0 01-1.06 0l-2-2a.75.75 0 111.06-1.06L7 9.06l3.97-3.97a.75.75 0 111.06 1.06z"/></svg>OCLP 图形补丁已加载</span>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="toc">
+    <a href="#env">硬件环境</a>
+    <a href="#oclp">一、OCLP 图形补丁</a>
+    <a href="#result">最终成果</a>
+    <a href="#wifi">二、WiFi</a>
+    <a href="#bt">三、蓝牙</a>
+    <a href="#dp">四、外接屏</a>
+    <a href="#pitfalls">踩坑清单</a>
+    <a href="#final">最终配置</a>
+    <a href="#efi">下载 EFI</a>
+  </div>
+</div>
+
+<section id="env">
+  <div class="wrap">
+    <h2><span class="num">00</span>硬件与环境</h2>
+    <p class="lead">先把平台说清楚——不同机型的走线、设备 ID 都不一样，照抄参数前请确认你的硬件是否一致。</p>
+    <div class="specgrid">
+      <div class="spec"><div class="k">真实机型</div><div class="v">HP ZBook 15 G1（笔记本）</div></div>
+      <div class="spec"><div class="k">伪装 SMBIOS</div><div class="v mono">MacBookPro11,3</div></div>
+      <div class="spec"><div class="k">系统版本</div><div class="v mono">macOS 15.8.4 (Sequoia)</div></div>
+      <div class="spec"><div class="k">无线网卡</div><div class="v">BCM94360HMB / BCM4360</div></div>
+      <div class="spec"><div class="k">网卡 PCI</div><div class="v mono">14e4:43a0 · minipcie 转接</div></div>
+      <div class="spec"><div class="k">蓝牙芯片</div><div class="v mono">BCM20702A0 · USB 0b05:180a</div></div>
+      <div class="spec"><div class="k">核显</div><div class="v mono">Intel HD4600 (0x0412)</div></div>
+      <div class="spec"><div class="k">独显</div><div class="v mono">Quadro K1100M (0x0ff6) 2GB MXM</div></div>
+      <div class="spec"><div class="k">引导 / 关键 kext</div><div class="v mono">OpenCore · Lilu · WhateverGreen</div></div>
+    </div>
+    <div class="note">
+      <span class="t">先记住四个关键认知</span>
+      ① 这是<strong>黑苹果 + OpenCore</strong> 方案，但显卡（HD4600 核显 + K1100M 独显）在 Sequoia 下<strong>必须靠 OCLP 2.5.1 打图形根补丁</strong>才能驱动——这一步是关键前提， EFI 注入解决不了；② WiFi 走 <strong>EFI 注入</strong>协议栈 kext；③ 这块卡的<strong>蓝牙是免驱的</strong>，别再补蓝牙固件 kext；④ 剩下的问题根因往往在<strong>启动参数和端口映射</strong>，而不是"没打驱动"。
+    </div>
+  </div>
+</section>
+
+<section id="oclp">
+  <div class="wrap">
+    <h2><span class="num">01</span>关键前提：OCLP 图形根补丁（显卡驱动的根基）</h2>
+    <p class="lead">这是整套方案里<strong>最容易被忽略、却最关键的一步</strong>。macOS 15 Sequoia 已经彻底移除了 Intel Haswell（HD4600）和 NVIDIA Kepler（K1100M）的原生驱动支持——<strong>光靠 EFI 注入 kext 是点不亮显卡的</strong>。必须先用 OCLP 打「Post-Install Root Patch」，把老显卡驱动补回系统卷。</p>
+
+    <div class="note danger">
+      <span class="t">这一步是根基，顺序上最先做</span>
+      没有 OCLP 图形补丁，HD4600 内屏和 K1100M 外接屏都无从谈起。本机的铁证：<code>/Library/Extensions/</code> 里有 7 个补丁 kext（<code>AppleIntelFramebufferAzul</code> / <code>AppleIntelHD5000Graphics</code> / <code>NVDAResman</code> / <code>NVDAGK100Hal</code> / <code>NVDAGF100Hal</code> / <code>NVDAStartup</code> / <code>GeForce</code>），<code>kextstat</code> 确认全部加载（见下文）。这才是两块显卡能出 Metal 2 的真正原因。
+    </div>
+
+    <h3>① 为什么必须用 OCLP</h3>
+    <p>从 macOS Big Sur 起，Apple 逐步删除了 Kepler 架构独显驱动；到 Sequoia，Haswell 核显驱动（<code>AppleIntelHD5000Graphics</code> / <code>AppleIntelFramebufferAzul</code>）也被移除。系统安装后这些显卡<strong>既无驱动、也无 framebuffer</strong>。OCLP 的根补丁会把这些老驱动重新注入系统卷（<code>/Library/Extensions</code>），并做必要的签名与内核缓存重建。</p>
+
+    <h3>② 操作步骤</h3>
+    <div class="steps">
+      <div class="step">
+        <h4>1. 关闭 SIP</h4>
+        <p>在 Recovery 或 OpenCore 里把 SIP 设为允许根补丁的状态（本机为 <code>csr-active-config</code> 自定义配置：Kext Signing / Filesystem Protections 均已 disabled）。这是打补丁的前提。</p>
+      </div>
+      <div class="step">
+        <h4>2. 安装并打开 OCLP</h4>
+        <p>安装 <code>OpenCore-Patcher 2.5.1</code>，打开后选 <strong>Post-Install Root Patch → Start Root Patching</strong>，输入密码，等待补丁写入并重启。</p>
+      </div>
+      <div class="step">
+        <h4>3. 验证补丁生效</h4>
+        <p>重启后跑下面两条命令，确认补丁 kext 都已加载。</p>
+      </div>
+    </div>
+
+    <h3>③ 验证命令与实测输出</h3>
+    <div class="code">
+      <div class="bar"><span class="d r"></span><span class="d y"></span><span class="d g"></span><span class="name">terminal</span></div>
+      <pre>ls /Library/Extensions/ | grep -iE "NVDAResman|NVDAGK100|AppleIntelHD5000|AppleIntelFramebufferAzul"
+kextstat | grep -iE "NVDAResman|NVDAGK100|AppleIntelHD5000|AppleIntelFramebufferAzul"</pre>
+    </div>
+    <p>本机实测：7 个补丁 kext 全部在 <code>/Library/Extensions/</code> 且已被内核加载——</p>
+    <div class="code">
+      <div class="bar"><span class="d r"></span><span class="d y"></span><span class="d g"></span><span class="name">kextstat 实测（版本）</span></div>
+      <pre>com.apple.nvidia.NVDAStartup                  (16.0.0)
+com.apple.driver.AppleIntelFramebufferAzul    (18.0.8)
+com.apple.driver.AppleIntelHD5000Graphics     (18.0.8)
+com.apple.nvidia.driver.NVDAResman            (16.0.0)
+com.apple.nvidia.driver.NVDAGK100Hal          (16.0.0)
+com.apple.GeForce                             (16.0.0)</pre>
+    </div>
+    <p>此时 <code>system_profiler SPDisplaysDataType</code> 里两块显卡都应显示 <strong>Metal Support: Metal 2</strong>。显卡驱动这条腿才算站稳。</p>
+
+    <figure class="shot">
+      <img src="gpu-report.png" alt="系统信息-图形卡显示器：HD4600 与 Quadro K1100M 两张显卡均被正确识别，Metal 2">
+      <figcaption>系统报告实测：HD4600 核显（内屏）与 Quadro K1100M 独显（外接屏）双双识别、Metal 2——OCLP 图形补丁生效后的状态</figcaption>
+    </figure>
+
+    <div class="note warn">
+      <span class="t">关于 CLI 自动补丁</span>
+      命令行 <code>--auto_patch</code> 在黑苹果上会报 <code>Skipping due to hackintosh</code> 而跳过，<code>--patch_sys_vol</code> 若提示 <code>Revert first to update…</code> 说明有旧补丁残留需先 unpatch。最稳妥的是走 <strong>GUI 的 Post-Install Root Patch</strong>。另外：系统每次小版本更新后补丁可能失效，需要重打。
+    </div>
+  </div>
+</section>
+
+<section id="result">
+  <div class="wrap">
+    <h2><span class="num">✓</span>最终成果（实测数据）</h2>
+    <p class="lead">全部通过 <code>system_profiler</code> / <code>ifconfig</code> / <code>ioreg</code> 实测确认，不是"看起来好了"。</p>
+    <div class="results">
+      <div class="rcard wifi">
+        <div class="ico">📶</div>
+        <h4>WiFi · en1</h4>
+        <ul>
+          <li><span>状态</span><span class="badge-ok">Connected</span></li>
+          <li><span>信道</span><span>44 (5GHz/80MHz)</span></li>
+          <li><span>国家码</span><span>#a</span></li>
+          <li><span>MAC</span><span>74:c6:3b:ed:85:7d</span></li>
+          <li><span>实测下载</span><span>197.75 Mbps</span></li>
+          <li><span>实测上传</span><span>58.15 Mbps</span></li>
+        </ul>
+      </div>
+      <div class="rcard bt">
+        <div class="ico">🔵</div>
+        <h4>蓝牙 · BCM20702A0</h4>
+        <ul>
+          <li><span>状态</span><span class="badge-ok">On</span></li>
+          <li><span>地址</span><span>74:C6:3B:4F:3A:3A</span></li>
+          <li><span>传输</span><span>USB</span></li>
+          <li><span>固件</span><span>v8718 c5810</span></li>
+          <li><span>芯片组</span><span>THIRD_PARTY_DONGLE</span></li>
+          <li><span>可发现设备</span><span>3 台</span></li>
+        </ul>
+      </div>
+      <div class="rcard dp">
+        <div class="ico">🖥️</div>
+        <h4>外接屏 · K1100M</h4>
+        <ul>
+          <li><span>状态</span><span class="badge-ok">Online</span></li>
+          <li><span>显示器</span><span>KKTV</span></li>
+          <li><span>分辨率</span><span>1920×1080</span></li>
+          <li><span>刷新率</span><span>60 Hz</span></li>
+          <li><span>内屏</span><span>HD4600 独立驱动</span></li>
+          <li><span>ROM</span><span>VBIOS 原厂</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="wifi">
+  <div class="wrap">
+    <h2><span class="num">02</span>WiFi：靠 EFI 注入 + 正确的 kext 顺序</h2>
+    <p class="lead">BCM94360HMB（BCM4360）在 Sequoia 下不能免驱，必须补齐协议栈 kext，并且<strong>顺序绝对不能错</strong>——这是踩了最多坑的地方。</p>
+
+    <h3>① 需要的 kext</h3>
+    <p>在 <code>EFI/OC/Kexts</code> 放入并在 <code>Kernel → Add</code> 启用：</p>
+    <ul style="padding-left:22px;color:var(--txt2)">
+      <li><code>IOSkywalkFamily.kext</code> v1.2.0</li>
+      <li><code>IO80211FamilyLegacy.kext</code> v1.0.0（内含 <code>AirPortBrcmNIC.kext</code>）</li>
+      <li><code>AirportBrcmFixup.kext</code></li>
+      <li><code>AMFIPass.kext</code></li>
+      <li>基础：<code>Lilu.kext</code>、<code>WhateverGreen.kext</code></li>
+    </ul>
+
+    <h3>② kext 顺序（关键！）</h3>
+    <p><strong>子 kext 必须排在父 kext 之后</strong>，否则驱动加载失败。最终验证可用的顺序：</p>
+    <div class="order">
+      <div><span class="n">00</span><span class="kext">Lilu.kext</span></div>
+      <div><span class="n">…</span><span class="kext">（其他基础 kext）</span></div>
+      <div><span class="n">17</span><span class="kext">AirportBrcmFixup.kext</span></div>
+      <div><span class="n">18</span><span class="kext">AirPortBrcmNIC_Injector.kext</span></div>
+      <div><span class="n">19</span><span class="kext">IOSkywalkFamily.kext</span><span class="note2">父</span></div>
+      <div><span class="n">20</span><span class="kext">IO80211FamilyLegacy.kext</span><span class="note2">父</span></div>
+      <div><span class="n">21</span><span class="kext">AirPortBrcmNIC.kext</span><span class="note2">子 · 必须在 20 之后</span></div>
+      <div><span class="n">22</span><span class="kext">BlueToolFixup.kext</span></div>
+      <div><span class="n">23</span><span class="kext">BrcmFirmwareData.kext</span></div>
+      <div><span class="n">24</span><span class="kext">BrcmPatchRAM3.kext</span></div>
+    </div>
+
+    <h3>③ Kernel → Block</h3>
+    <p>屏蔽系统自带的 <code>com.apple.iokit.IOSkywalkFamily</code>（<code>MinKernel 20.4.0</code>），让注入的版本接管。</p>
+
+    <h3>④ DeviceProperties：国家码</h3>
+    <p>在网卡 PCI 路径 <code>PciRoot(0x0)/Pci(0x1C,0x6)/Pci(0x0,0x0)</code> 注入：</p>
+    <div class="code">
+      <div class="bar"><span class="d r"></span><span class="d y"></span><span class="d g"></span><span class="name">DeviceProperties → Add</span></div>
+      <pre><span class="k">brcmfx-country</span> = <span class="s">#a</span>   <span class="c">// 用 #a，不要用 #CN</span></pre>
+    </div>
+    <div class="note danger">
+      <span class="t">大坑：国家码别写 #CN</span>
+      写成 <code>#CN</code> 会导致 WiFi 直接消失、开关打不开。<code>#a</code>（宽松模式）才是这台机稳定可用的值。
+    </div>
+
+    <div class="note ok">
+      <span class="t">WiFi 阶段的底线</span>
+      后续修蓝牙、修外接屏时，<strong>WiFi 这一整套配置一个字都不要动</strong>。反复回滚时最容易被误伤的就是这里。
+    </div>
+  </div>
+</section>
+
+<section id="bt">
+  <div class="wrap">
+    <h2><span class="num">03</span>蓝牙：它是免驱的，别再补驱动</h2>
+    <p class="lead">这是整个过程中最大的认知纠正——绕了一大圈才明白：BCM94360HMB 是苹果原装卡，<strong>蓝牙走 USB 原生免驱</strong>。BrcmPatchRAM3 / BrcmFirmwareData / BrcmBluetoothInjector 那套是给第三方卡用的，对这块卡不但没用，还会把系统搞崩。</p>
+
+    <div class="note danger">
+      <span class="t">千万别加 BrcmBluetoothInjector.kext</span>
+      加了它直接<strong>内核崩溃进不了系统</strong>。血泪教训，实测确认不可用。
+    </div>
+
+    <h3>① 铁证：怎么确认"免驱"</h3>
+    <p>用 <code>kextstat</code> 看，系统里一个蓝牙第三方 kext 都没加载，但 USB 设备 <code>BCM20702A0</code> 的 PID 已经是 <code>0x180a</code>——这是固件加载完成后的正常工作模式。也就是说：卡自带固件、系统原生就能驱动，压根不需要补。</p>
+
+    <h3>② 真正的病根</h3>
+    <p>问题出在 macOS 15 自己：Apple 重写了 bluetoothd，把这块板载蓝牙的 board-id 错误解析成 <strong>PCIe 幽灵控制器</strong>（系统信息里显示成 <code>BCM_4350C2 / Transport PCIe / Address NULL</code>），并对 USB 蓝牙做了设备白名单校验。</p>
+
+    <h3>③ 对症的两个启动参数</h3>
+    <p>当前加载的 <code>BlueToolFixup 2.7.2</code> 支持这两个补丁，加进 boot-args：</p>
+    <div class="code">
+      <div class="bar"><span class="d r"></span><span class="d y"></span><span class="d g"></span><span class="name">NVRAM → Add → 7C436110-… → boot-args</span></div>
+      <pre><span class="hi">-btlfxboardid</span>       <span class="c">// 强制蓝牙走 USB，治 PCIe 幽灵控制器</span>
+<span class="hi">-btlfxallowanyaddr</span>   <span class="c">// 接受非苹果地址，过白名单</span></pre>
+    </div>
+
+    <h3>④ 最关键的一步：NVRAM → Delete</h3>
+    <div class="note warn">
+      <span class="t">参数"加了没用"的真正原因</span>
+      必须在 <code>NVRAM → Delete</code> 的对应 GUID 里<strong>也加上 <code>boot-args</code></strong>，OpenCore 才会在每次启动时强制覆盖旧的 NVRAM 值。否则参数写进了 config.plist，但内核实际启动时根本不加载——这就是之前反复"加了没用"的假象。
+    </div>
+
+    <h3>⑤ 一定要验证"内核实际用的"参数</h3>
+    <p>不要只看 config.plist，要用 ioreg 读内核真正拿到的 boot-args：</p>
+    <div class="code">
+      <div class="bar"><span class="d r"></span><span class="d y"></span><span class="d g"></span><span class="name">terminal</span></div>
+      <pre>ioreg -p IODeviceTree -n options -r -d 1 | grep -i boot-args</pre>
+    </div>
+    <p>看到输出里真的有 <code>-btlfxboardid -btlfxallowanyaddr</code>，才算生效。生效后蓝牙立即变成：Address 非 NULL、Transport <strong>USB</strong>、State <strong>On</strong>。</p>
+  </div>
+</section>
+
+<section id="dp">
+  <div class="wrap">
+    <h2><span class="num">04</span>外接屏：刷原厂 vbios + 一招解禁输出端</h2>
+    <p class="lead">ZBook 15 G1 是双显卡机型，DP / 雷雳口物理上焊在独显 K1100M 上，内屏走核显 HD4600。要让外接屏亮，必须让 macOS 的独显输出链路真正接管那个口。<strong>前置条件</strong>：请先完成第 01 节的 OCLP 图形根补丁，确保 K1100M 已被驱动（Metal 2）。</p>
+
+    <h3>① 前置：给 K1100M 刷原厂 vbios</h3>
+    <p>把 MXM 独显刷成 HP ZBook 15 G1 原厂 vbios（DP_C eDP 接法的定制版本），这是让 Kepler 独显在 macOS 下能驱动的前提。刷完后 <code>system_profiler</code> 应能看到 <code>ROM Revision: VBIOS 80.07.cc.00.06</code>、<code>NVDAResman</code>/<code>NVDAGK100Hal</code> 加载、Metal 2 支持。</p>
+
+    <h3>② DeviceProperties：独显注入</h3>
+    <p>在独显路径 <code>PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)</code> 注入：</p>
+    <div class="code">
+      <div class="bar"><span class="d r"></span><span class="d y"></span><span class="d g"></span><span class="name">DeviceProperties → Add（独显路径）</span></div>
+      <pre><span class="k">model</span>                = <span class="s">Quadro K1100M</span>
+<span class="k">vbios</span>               = &lt;data 262144B &gt;  <span class="c">// 原厂 vbios</span>
+<span class="k">NVCAP</span>               = &lt;data&gt; 05 01 00 00 00 00 78 27 00 00 00 00 00 00 00 0f 00 00 00 00
+<span class="k">@0,connector-type</span>   = &lt;data&gt; 00 04 00 00   <span class="c">// DP</span>
+<span class="k">@1,connector-type</span>   = &lt;data&gt; 00 04 00 00   <span class="c">// DP</span>
+<span class="k">@0,backlight-control</span>= &lt;data&gt; 00 00 00 00</pre>
+    </div>
+    <div class="note">
+      <span class="t">关于 NVCAP</span>
+      Dortania 文档说 Kepler 及更新显卡<strong>不需要注入 NVCAP</strong>（vbios 自带 DCB 表即可）。这台机注入的 NVCAP 是可用的；如果你的机器不亮，可以试试<strong>去掉 NVCAP</strong>，让原厂 vbios 自己管理端口。connector-type 的字节序是 <code>00 04 00 00</code> = DP，别写反成 <code>00 00 04 00</code>。
+    </div>
+
+    <h3>③ 决定性的一招：agdpmod=vit9696</h3>
+    <p>刷完 vbios、驱动全部就绪后，外接屏依然连 EDID 都读不到——4 个独显输出节点全是空的。根因是 macOS 的 <strong>AppleGraphicsDevicePolicy（AGDP）</strong>按机型 board-id 决定"哪块卡允许出图"，伪装成 MacBookPro11,3 后策略只放了核显，把独显输出端禁掉了。在 boot-args 加：</p>
+    <div class="code">
+      <div class="bar"><span class="d r"></span><span class="d y"></span><span class="d g"></span><span class="name">boot-args 追加</span></div>
+      <pre><span class="hi">agdpmod=vit9696</span>   <span class="c">// 跳过 AGDP 的 board-id 检查，让独显输出端解禁</span></pre>
+    </div>
+    <div class="note ok">
+      <span class="t">结果</span>
+      重启后，<code>system_profiler SPDisplaysDataType</code> 里 Quadro K1100M 下方出现 <code>KKTV 1920×1080 @ 60Hz · Online</code>，外接屏点亮。内屏仍由 HD4600 独立驱动，互不干扰。
+    </div>
+
+    <div class="note warn">
+      <span class="t">如果你也卡在这一步</span>
+      按顺序一次只改一个变量试：① <code>agdpmod=vit9696</code> → 不行试 <code>agdpmod=pikera</code>；② 去掉手写的 NVCAP 用 vbios 自带值；③ 进 BIOS 把 <code>Hybrid Graphics</code> 设为 <code>Disable</code> 走纯独显（G1/G2 路径：Advanced → Device Configurations → Hybrid Graphics）。要有心理准备：社区里这颗 K1100M 在新版 macOS 下普遍是"驱动不了就禁用"的状态，能点亮属于少数派成功案例。
+    </div>
+  </div>
+</section>
+
+<section id="pitfalls">
+  <div class="wrap">
+    <h2><span class="num">!</span>踩坑清单（血泪总结）</h2>
+    <p class="lead">这些坑每一个都让系统崩过、或让已经好的功能失效过。按这个清单避坑，能省下大量时间。</p>
+    <table class="pit">
+      <thead><tr><th>坑</th><th>现象</th><th>正解</th></tr></thead>
+      <tbody>
+        <tr><td>kext 顺序错了</td><td>子 kext 排在父 kext 前，WiFi 驱动加载失败、开关打不开</td><td>AirPortBrcmNIC 必须排在 IO80211FamilyLegacy 之后</td></tr>
+        <tr><td>国家码写 #CN</td><td>WiFi 直接消失</td><td>用 <code>#a</code></td></tr>
+        <tr><td>加 BrcmBluetoothInjector</td><td>内核崩溃，进不了系统</td><td>免驱卡不要加，直接删掉</td></tr>
+        <tr><td>boot-args 加了没生效</td><td>config 里有参数，内核实际没加载</td><td>NVRAM → Delete 里也要加 boot-args；用 ioreg 验证实际值</td></tr>
+        <tr><td>-btlfxbeta</td><td>WiFi 崩掉</td><td>它和 -btlfxboardid 不同，别混用</td></tr>
+        <tr><td>反复回滚误伤</td><td>修蓝牙时把好的 WiFi 配置改坏</td><td>每次改前备份 config，严格校验"只改了一处"</td></tr>
+        <tr><td>漏了 OCLP 图形补丁</td><td>核显/独显无驱动、内屏外接屏都不亮，Sequoia 已移除老显卡原生驱动</td><td>先用 OCLP 2.5.1 打 Post-Install Root Patch 补回显卡驱动（走 GUI）；CLI --auto_patch 在黑苹果上会跳过</td></tr>
+        <tr><td>只看 config 不验证</td><td>"看着设了其实没生效"</td><td>改完必须重启并用 ioreg / system_profiler 实测</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="final">
+  <div class="wrap">
+    <h2><span class="num">05</span>最终启动参数与要点回顾</h2>
+    <p>经过反复验证、最终三项全绿时，内核实际使用的 boot-args：</p>
+    <div class="code">
+      <div class="bar"><span class="d r"></span><span class="d y"></span><span class="d g"></span><span class="name">最终 boot-args（实测生效）</span></div>
+      <pre>-no_compat_check ipc_control_port_options=0 alcid=13 alcdelay=500 alctcsel=1
+ocmark=esp2s1 rtcfx_exclude=0E-31,33-FF
+<span class="hi">brcmfx-driver=2</span>                  <span class="c">// WiFi 驱动</span>
+amfi=0x80
+<span class="hi">-btlfxboardid -btlfxallowanyaddr</span>  <span class="c">// 蓝牙免驱修复</span>
+<span class="hi">agdpmod=vit9696</span>                   <span class="c">// 独显外接屏解禁</span></pre>
+    </div>
+
+    <h3>三条黄金法则</h3>
+    <div class="steps">
+      <div class="step">
+        <h4>顺序即生命</h4>
+        <p>kext 的加载顺序、参数的一致性，比"装了什么"更重要。父子 kext 颠倒、国家码写错，都会让整个功能失效。</p>
+      </div>
+      <div class="step">
+        <h4>先诊断，别猜</h4>
+        <p>用 <code>kextstat</code> 判断驱动到底加载没加载、用 <code>ioreg</code> 读内核实际参数、用 <code>system_profiler</code> 看设备真实状态。铁证在手，才不会被"看着像"误导。</p>
+      </div>
+      <div class="step">
+        <h4>一次只改一处，改完就验证</h4>
+        <p>每次改动前备份 config，改完严格校验"只有这一处变化"，然后重启实测。绝不同时改一堆东西——出了问题无法定位。</p>
+      </div>
+    </div>
+
+    <div class="note ok">
+      <span class="t">写在最后</span>
+      "这些东西都是可以完美驱动的。"——BCM94360HMB 的 WiFi 和蓝牙、Quadro K1100M 的外接屏，在 macOS 15 Sequoia 下都能稳定工作。关键是找对根因：驱动没加载就补驱动，驱动好了还不工作就查参数和端口映射。希望这份记录能帮到同样机型的黑苹果玩家。
+    </div>
+  </div>
+</section>
+
+<section id="efi">
+  <div class="wrap">
+    <h2><span class="num">↓</span>下载脱敏 EFI（同机型可直接用）</h2>
+    <p class="lead">这份 EFI 是三件套全部验证通过后导出的完整 OpenCore 配置（25 项 kext、ACPI、Drivers、Resources、Tools、config.plist 全含）。<strong>序列号 / MLB / UUID 已清空脱敏</strong>，装上后由 OpenCore 自动生成你自己的三码。</p>
+    <div class="dlbox">
+      <a class="dlbtn" href="EFI-OC-ZBook15G1.bin" download="EFI-OC-ZBook15G1.zip">⬇ 下载 EFI-OC-ZBook15G1.zip（约 15 MB）</a>
+      <div class="dlmeta">
+        <span>兼容：HP ZBook 15 G1 · BCM94360HMB · Quadro K1100M</span>
+        <span>系统：macOS 15.8.4 Sequoia · OpenCore</span>
+        <span>内含：config.plist（三码已清空）· 25 kext · CREDITS.txt · 原厂 vbios 382KB</span>
+        <span>说明：文件因平台限制扩展名为 .bin，下载后把后缀改回 .zip 再解压即可</span>
+      </div>
+    </div>
+    <div class="note warn">
+      <span class="t">使用前必读</span>
+      这是<strong>整机 EFI 完整包</strong>，不是通用 EFI——只适用于同机型（HP ZBook 15 G1 + 同硬件）。用前请先备份你自己的 EFI；<strong>刷 vbios 有风险</strong>，务必确认机型一致。macOS 小版本更新后记得重跑一次 OCLP 的 Post-Install Root Patch 补回图形驱动。
+    </div>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap">
+    <h2><span class="num">FAQ</span>常见问题 & 常见错误纠正</h2>
+    <p class="lead">下面这些结论都是 Frequently Asked 的高频问题，尤其是带 <span style="color:var(--danger)">错误说法</span> 的部分——网上（包括一些 AI 回答）流传着不少过时或错误的判断，这里逐条给出实测纠正。</p>
+    <div class="faq">
+      <details class="faqitem" open>
+        <summary><span class="q">Q1</span><span>Quadro K1100M 在 macOS 15 下真的"无法驱动、只能禁用"吗？</span></summary>
+        <div class="ans"><span class="wrong">错误说法：</span>很多项目（如 HP-ZBook-G1-OpenCore）直接写"K1100M 在 macOS 下不工作，故禁用"。<br><span class="right">实测纠正：</span>完全能驱动。刷 HP 原厂 vbios + 注入 vbios/NVCAP/connector-type + boot-args 加 <code>agdpmod=vit9696</code>，外接屏 1920×1080@60Hz 点亮的实测数据见上文。这是过时结论。</div>
+      </details>
+      <details class="faqitem">
+        <summary><span class="q">Q2</span><span>BCM94360HMB 的蓝牙要装 BrcmPatchRAM3 / BrcmBluetoothInjector 吗？</span></summary>
+        <div class="ans"><span class="wrong">错误说法：</span>蓝牙 Address NULL 是"没打固件驱动"，要补 BrcmPatchRAM / BrcmFirmwareData / BrcmBluetoothInjector。<br><span class="right">实测纠正：</span>这块卡蓝牙走 USB 原生免驱，卡自带固件（PID 已是 0x180a）。<strong style="color:var(--danger)">加 BrcmBluetoothInjector 会直接内核崩溃进不了系统。</strong>真正解法是 boot-args 加 <code>-btlfxboardid -btlfxallowanyaddr</code> 修复 Sequoia 把蓝牙误判成 PCIe 幽灵控制器的问题。</div>
+      </details>
+      <details class="faqitem">
+        <summary><span class="q">Q3</span><span>boot-args 加了参数为什么没生效？</span></summary>
+        <div class="ans"><span class="wrong">错误做法：</span>只在 <code>NVRAM → Add</code> 里写 boot-args，就以为生效了。<br><span class="right">正确做法：</span>必须同时在 <code>NVRAM → Delete</code> 的 GUID <code>7C436110-…</code> 里也加上 <code>boot-args</code>，OpenCore 才会每次启动强制覆盖旧值。验证命令：<code>ioreg -p IODeviceTree -n options -r -d 1 | grep -i boot-args</code>，看到实际参数才算数。</div>
+      </details>
+      <details class="faqitem">
+        <summary><span class="q">Q4</span><span>WiFi 国家码写 #CN 还是 #a？kext 顺序重要吗？</span></summary>
+        <div class="ans"><span class="right">结论：</span>国家码必须用 <code>#a</code>，写 <code>#CN</code> 会导致 WiFi 消失、开关打不开。kext 顺序极其关键：<code>AirPortBrcmNIC</code> 必须排在父 kext <code>IO80211FamilyLegacy</code> 之后，子父颠倒就加载失败。需注入 IOSkywalkFamily、IO80211FamilyLegacy、AirportBrcmFixup、AMFIPass，并 Block 系统自带 IOSkywalkFamily。</div>
+      </details>
+      <details class="faqitem">
+        <summary><span class="q">Q5</span><span>外接屏完全不亮、EDID 都读不到，是驱动没打吗？</span></summary>
+        <div class="ans"><span class="wrong">常见误判：</span>一定是显卡驱动没装好，继续重装驱动。<br><span class="right">实测纠正：</span>如果独显已显示、NVDAResman/NVDAGK100Hal 已加载、有 4 个输出节点但 EDID 读不到，多半是 AGDP 按 board-id 禁了独显输出端。boot-args 加 <code>agdpmod=vit9696</code> 解禁即可。ZBook 15 G1 的 DP/雷雳口焊在独显上，内屏与 VGA 走核显。</div>
+      </details>
+      <details class="faqitem">
+        <summary><span class="q">Q6</span><span>macOS 15 下 HD4600 核显和 K1100M 独显，光靠 EFI 注入能驱动吗？</span></summary>
+        <div class="ans"><span class="wrong">错误说法：</span>这是黑苹果纯 EFI 方案，显卡不需要 OCLP 根补丁。<br><span class="right">实测纠正：</span><strong style="color:var(--danger)">必须打 OCLP 图形根补丁，这是关键前提。</strong>Sequoia 已彻底移除 Intel Haswell（HD4600）和 NVIDIA Kepler（K1100M）的原生驱动，光靠 EFI 注入 kext 点不亮显卡。必须用 OCLP 2.5.1 的 Post-Install Root Patch 把老驱动补回 <code>/Library/Extensions</code>。实测铁证：<code>AppleIntelFramebufferAzul</code>、<code>AppleIntelHD5000Graphics</code>、<code>NVDAResman</code>、<code>NVDAGK100Hal</code>、<code>NVDAStartup</code>、<code>GeForce</code> 等补丁 kext 全部加载，两块显卡均 Metal 2。整体方案是 <strong>EFI（WiFi/蓝牙）+ OCLP 图形补丁（核显/独显）</strong> 的组合，缺一不可。</div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="cta">
+      <h3>📌 快速导航</h3>
+      <div class="toc">
+        <a href="#env">硬件环境</a>
+        <a href="#oclp">OCLP 图形补丁</a>
+        <a href="#result">最终成果</a>
+        <a href="#wifi">WiFi 解法</a>
+        <a href="#bt">蓝牙解法</a>
+        <a href="#dp">外接屏解法</a>
+        <a href="#pitfalls">踩坑清单</a>
+        <a href="#final">最终配置</a>
+        <a href="#efi">下载 EFI</a>
+      </div>
+    </div>
+    <p>HP ZBook 15 G1 · OpenCore · macOS 15.8.4 Sequoia · 黑苹果驱动实战记录</p>
+    <p style="margin-top:6px">文中参数基于特定硬件验证，其他机型请按实际情况调整，改前记得备份 EFI。</p>
+  </div>
+</footer>
+
+</body>
+</html>
